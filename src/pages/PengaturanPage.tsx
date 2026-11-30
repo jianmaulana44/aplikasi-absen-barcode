@@ -492,12 +492,13 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
                 {waGatewayStatus.configured ? (
                   <p>
                     <strong>
-                      Gateway Server Aktif ({waGatewayStatus.provider}) · Antrean Jeda{' '}
-                      {waGatewayStatus.delaySeconds} Detik/Pesan:
+                      Gateway Server Aktif ({waGatewayStatus.provider}) · Antrean Jeda Acak{' '}
+                      {waGatewayStatus.minDelaySeconds}–{waGatewayStatus.maxDelaySeconds} Detik/Pesan:
                     </strong>{' '}
                     Setiap pesan otomatis masuk antrean terpusat di server dan dikirim satu per satu
-                    dengan jeda minimal {waGatewayStatus.delaySeconds} detik agar aman dari blokir
-                    spam WhatsApp saat siswa scan QR bersamaan.
+                    dengan jeda acak dinamis antara {waGatewayStatus.minDelaySeconds} sampai{' '}
+                    {waGatewayStatus.maxDelaySeconds} detik agar pola pengiriman terlihat alami dan
+                    lebih aman dari deteksi spam WhatsApp.
                   </p>
                 ) : (
                   <div className="space-y-1">
@@ -680,7 +681,8 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
                   <div className="flex items-center gap-2">
                     <Clock className="w-4 h-4 text-emerald-700 shrink-0" />
                     <h3 className="font-display text-sm font-bold text-slate-900">
-                      Antrean Jeda {waGatewayStatus.delaySeconds} Detik/Pesan
+                      Antrean Jeda Acak {waGatewayStatus.minDelaySeconds}–
+                      {waGatewayStatus.maxDelaySeconds} Detik/Pesan
                     </h3>
                   </div>
                   {waGatewayStatus.queueLength > 0 && (
@@ -706,7 +708,7 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
                     {waGatewayStatus.isProcessing
                       ? 'Sedang mengirim...'
                       : waGatewayStatus.nextSendInSeconds > 0
-                      ? `Berikutnya dalam ${waGatewayStatus.nextSendInSeconds} dtk`
+                      ? `Berikutnya dalam ${waGatewayStatus.nextSendInSeconds} dtk (slot ${waGatewayStatus.delaySeconds} dtk)`
                       : 'Siap kirim'}
                   </span>
                 </div>

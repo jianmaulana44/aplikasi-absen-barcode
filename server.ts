@@ -1419,7 +1419,11 @@ async function sendViaWhatsAppGateway(params: {
   }
 }
 
-const WA_QUEUE_DELAY_MS = 20_000;
+const WA_QUEUE_MIN_DELAY_MS = 20_000;
+const WA_QUEUE_MAX_DELAY_MS = 120_000;
+const WA_QUEUE_AVG_DELAY_SECONDS = Math.round(
+  (WA_QUEUE_MIN_DELAY_MS + WA_QUEUE_MAX_DELAY_MS) / 2000
+);
 const MAX_WA_QUEUE_SIZE = 500;
 const MAX_WA_HISTORY_SIZE = 50;
 
@@ -1441,6 +1445,11 @@ const waQueueHistory: WaQueueJob[] = [];
 let waQueueTimer: ReturnType<typeof setTimeout> | null = null;
 let waQueueProcessing = false;
 let lastWaAttemptAtMs = 0;
+let currentWaitTargetMs = WA_QUEUE_MIN_DELAY_MS;
+
+function rollRandomWaDelayMs(): number {
+  return crypto.randomInt(WA_QUEUE_MIN_DELAY_MS, WA_QUEUE_MAX_DELAY_MS + 1);
+}
 
 function recordWaJobHistory(job: WaQueueJob) {
   const idx = waQueueHistory.findIndex((item) => item.id === job.id);
@@ -1457,7 +1466,7 @@ function recordWaJobHistory(job: WaQueueJob) {
 function getNextWaSendWaitMs(): number {
   if (lastWaAttemptAtMs === 0) return 0;
   const elapsed = Date.now() - lastWaAttemptAtMs;
-  return elapsed >= WA_QUEUE_DELAY_MS ? 0 : WA_QUEUE_DELAY_MS - elapsed;
+  return elapsed >= currentWaitTargetMs ? 0 : currentWaitTargetMs - elapsed;
 }
 
 function scheduleNextWaQueueTick() {
@@ -1482,7 +1491,6 @@ async function processWaQueueStep() {
   recordWaJobHistory(job);
 
   try {
-    lastWaAttemptAtMs = Date.now();
     const result = await sendViaWhatsAppGateway({
       phone: job.phone,
       message: job.message,
@@ -1503,6 +1511,8 @@ async function processWaQueueStep() {
     job.sentAt = Date.now();
     recordWaJobHistory(job);
   } finally {
+    lastWaAttemptAtMs = Date.now();
+    currentWaitTargetMs = rollRandomWaDelayMs();
     waQueueProcessing = false;
     scheduleNextWaQueueTick();
   }
@@ -1517,7 +1527,9 @@ app.get('/api/whatsapp/status', requireFirebaseStaff, (_req, res) => {
     success: true,
     configured: Boolean(token),
     provider,
-    delaySeconds: Math.round(WA_QUEUE_DELAY_MS / 1000),
+    minDelaySeconds: Math.round(WA_QUEUE_MIN_DELAY_MS / 1000),
+    maxDelaySeconds: Math.round(WA_QUEUE_MAX_DELAY_MS / 1000),
+    delaySeconds: Math.round(currentWaitTargetMs / 1000),
     queueLength: waQueue.length,
     isProcessing: waQueueProcessing,
     nextSendInSeconds: waQueue.length > 0 || waQueueProcessing ? Math.ceil(waitMs / 1000) : 0,
@@ -1615,11 +1627,11 @@ app.post('/api/whatsapp/send', requireFirebaseStaff, (req, res) => {
   const jobId = `wa_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const queueIndexBeforePush = waQueue.length;
   const baseWaitSeconds = Math.ceil(getNextWaSendWaitMs() / 1000);
-  const additionalInFlightSeconds = waQueueProcessing ? Math.round(WA_QUEUE_DELAY_MS / 1000) : 0;
+  const additionalInFlightSeconds = waQueueProcessing ? WA_QUEUE_AVG_DELAY_SECONDS : 0;
   const estimatedDelaySeconds =
     baseWaitSeconds +
     additionalInFlightSeconds +
-    queueIndexBeforePush * Math.round(WA_QUEUE_DELAY_MS / 1000);
+    queueIndexBeforePush * WA_QUEUE_AVG_DELAY_SECONDS;
   const queuePosition = queueIndexBeforePush + (waQueueProcessing ? 2 : 1);
 
   const job: WaQueueJob = {
@@ -1633,7 +1645,7 @@ app.post('/api/whatsapp/send', requireFirebaseStaff, (req, res) => {
     detail:
       estimatedDelaySeconds <= 1
         ? `Siap dikirim ke ${normalizedPhone} (antrean #1).`
-        : `Menunggu antrean #${queuePosition} (jeda 20 dtk/pesan, estimasi ±${estimatedDelaySeconds} dtk).`,
+        : `Menunggu antrean #${queuePosition} (jeda acak 20–120 dtk, estimasi ±${estimatedDelaySeconds} dtk).`,
     enqueuedAt: Date.now(),
     sentAt: null,
   };
@@ -1653,8 +1665,8 @@ app.post('/api/whatsapp/send', requireFirebaseStaff, (req, res) => {
     code: 'QUEUED',
     detail:
       estimatedDelaySeconds <= 1
-        ? `Masuk antrean #1 — pesan ke ${normalizedPhone} segera dikirim (jeda 20 dtk antar pesan).`
-        : `Masuk antrean #${queuePosition} — estimasi terkirim ±${estimatedDelaySeconds} detik lagi (jeda 20 dtk/pesan).`,
+        ? `Masuk antrean #1 — pesan ke ${normalizedPhone} segera dikirim (jeda acak 20–120 dtk).`
+        : `Masuk antrean #${queuePosition} — estimasi terkirim ±${estimatedDelaySeconds} detik lagi (jeda acak 20–120 dtk).`,
   });
 });
 
@@ -1680,7 +1692,6 @@ app.post('/api/whatsapp/test', requireFirebaseStaff, requireFirebaseAdmin, async
     return;
   }
 
-  lastWaAttemptAtMs = Date.now();
   const result = await sendViaWhatsAppGateway({
     phone: normalizedPhone,
     message: messageRaw,
@@ -1688,6 +1699,8 @@ app.post('/api/whatsapp/test', requireFirebaseStaff, requireFirebaseAdmin, async
     nama_siswa: 'Uji Coba Pengiriman',
     eventType: 'test',
   });
+  lastWaAttemptAtMs = Date.now();
+  currentWaitTargetMs = rollRandomWaDelayMs();
 
   res.json({
     success: result.sent,

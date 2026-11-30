@@ -57,6 +57,8 @@ export function formatWaTemplate(
 const DEFAULT_GATEWAY_STATUS: WaGatewayStatus = {
   configured: false,
   provider: 'fonnte',
+  minDelaySeconds: 20,
+  maxDelaySeconds: 120,
   delaySeconds: 20,
   queueLength: 0,
   isProcessing: false,
@@ -84,6 +86,8 @@ export async function fetchWaGatewayStatus(): Promise<WaGatewayStatus> {
     return {
       configured: Boolean(data.configured),
       provider: data.provider || 'fonnte',
+      minDelaySeconds: typeof data.minDelaySeconds === 'number' ? data.minDelaySeconds : 20,
+      maxDelaySeconds: typeof data.maxDelaySeconds === 'number' ? data.maxDelaySeconds : 120,
       delaySeconds: typeof data.delaySeconds === 'number' ? data.delaySeconds : 20,
       queueLength: typeof data.queueLength === 'number' ? data.queueLength : 0,
       isProcessing: Boolean(data.isProcessing),

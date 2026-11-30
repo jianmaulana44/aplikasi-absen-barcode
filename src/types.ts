@@ -121,6 +121,8 @@ export interface WaQueueJobItem {
 export interface WaGatewayStatus {
   configured: boolean;
   provider: string;
+  minDelaySeconds: number;
+  maxDelaySeconds: number;
   delaySeconds: number;
   queueLength: number;
   isProcessing: boolean;
