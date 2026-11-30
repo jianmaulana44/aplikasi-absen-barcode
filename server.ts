@@ -1419,30 +1419,157 @@ async function sendViaWhatsAppGateway(params: {
   }
 }
 
+const WA_QUEUE_DELAY_MS = 20_000;
+const MAX_WA_QUEUE_SIZE = 500;
+const MAX_WA_HISTORY_SIZE = 50;
+
+interface WaQueueJob {
+  id: string;
+  phone: string;
+  message: string;
+  nis: string;
+  nama_siswa: string;
+  eventType: string;
+  status: 'waiting' | 'sending' | 'sent' | 'failed';
+  detail: string;
+  enqueuedAt: number;
+  sentAt: number | null;
+}
+
+const waQueue: WaQueueJob[] = [];
+const waQueueHistory: WaQueueJob[] = [];
+let waQueueTimer: ReturnType<typeof setTimeout> | null = null;
+let waQueueProcessing = false;
+let lastWaAttemptAtMs = 0;
+
+function recordWaJobHistory(job: WaQueueJob) {
+  const idx = waQueueHistory.findIndex((item) => item.id === job.id);
+  if (idx >= 0) {
+    waQueueHistory[idx] = { ...job };
+  } else {
+    waQueueHistory.unshift({ ...job });
+    if (waQueueHistory.length > MAX_WA_HISTORY_SIZE) {
+      waQueueHistory.length = MAX_WA_HISTORY_SIZE;
+    }
+  }
+}
+
+function getNextWaSendWaitMs(): number {
+  if (lastWaAttemptAtMs === 0) return 0;
+  const elapsed = Date.now() - lastWaAttemptAtMs;
+  return elapsed >= WA_QUEUE_DELAY_MS ? 0 : WA_QUEUE_DELAY_MS - elapsed;
+}
+
+function scheduleNextWaQueueTick() {
+  if (waQueueProcessing || waQueueTimer || waQueue.length === 0) {
+    return;
+  }
+  const waitMs = getNextWaSendWaitMs();
+  waQueueTimer = setTimeout(() => {
+    waQueueTimer = null;
+    void processWaQueueStep();
+  }, waitMs);
+}
+
+async function processWaQueueStep() {
+  if (waQueueProcessing) return;
+  const job = waQueue.shift();
+  if (!job) return;
+
+  waQueueProcessing = true;
+  job.status = 'sending';
+  job.detail = `Sedang mengirim ke ${job.phone}...`;
+  recordWaJobHistory(job);
+
+  try {
+    lastWaAttemptAtMs = Date.now();
+    const result = await sendViaWhatsAppGateway({
+      phone: job.phone,
+      message: job.message,
+      nis: job.nis,
+      nama_siswa: job.nama_siswa,
+      eventType: job.eventType,
+    });
+    job.status = result.sent ? 'sent' : 'failed';
+    job.detail = result.detail;
+    job.sentAt = Date.now();
+    recordWaJobHistory(job);
+  } catch (err: unknown) {
+    job.status = 'failed';
+    job.detail =
+      err instanceof Error
+        ? `Gagal memproses antrean: ${err.message}`
+        : 'Gagal memproses antrean WhatsApp.';
+    job.sentAt = Date.now();
+    recordWaJobHistory(job);
+  } finally {
+    waQueueProcessing = false;
+    scheduleNextWaQueueTick();
+  }
+}
+
 app.get('/api/whatsapp/status', requireFirebaseStaff, (_req, res) => {
   const token = (process.env.WHATSAPP_API_TOKEN || '').trim();
   const provider = (process.env.WHATSAPP_PROVIDER || 'fonnte').trim().toLowerCase();
+  const waitMs = getNextWaSendWaitMs();
+
   res.json({
     success: true,
     configured: Boolean(token),
     provider,
+    delaySeconds: Math.round(WA_QUEUE_DELAY_MS / 1000),
+    queueLength: waQueue.length,
+    isProcessing: waQueueProcessing,
+    nextSendInSeconds: waQueue.length > 0 || waQueueProcessing ? Math.ceil(waitMs / 1000) : 0,
+    recentJobs: waQueueHistory.slice(0, 20).map((job) => ({
+      id: job.id,
+      nis: job.nis,
+      nama_siswa: job.nama_siswa,
+      phone: job.phone,
+      eventType: job.eventType,
+      status: job.status,
+      detail: job.detail,
+      enqueuedAt: job.enqueuedAt,
+      sentAt: job.sentAt,
+    })),
   });
 });
 
-app.post('/api/whatsapp/send', requireFirebaseStaff, async (req, res) => {
+app.post('/api/whatsapp/queue/clear', requireFirebaseStaff, requireFirebaseAdmin, (_req, res) => {
+  const clearedCount = waQueue.length;
+  while (waQueue.length > 0) {
+    const dropped = waQueue.shift();
+    if (dropped) {
+      dropped.status = 'failed';
+      dropped.detail = 'Dibatalkan oleh Administrator dari antrean.';
+      dropped.sentAt = Date.now();
+      recordWaJobHistory(dropped);
+    }
+  }
+  if (waQueueTimer) {
+    clearTimeout(waQueueTimer);
+    waQueueTimer = null;
+  }
+  res.json({
+    success: true,
+    clearedCount,
+  });
+});
+
+app.post('/api/whatsapp/send', requireFirebaseStaff, (req, res) => {
+  const token = (process.env.WHATSAPP_API_TOKEN || '').trim();
   const phoneRaw = typeof req.body?.phone === 'string' ? req.body.phone : '';
   const messageRaw = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
   const nis = typeof req.body?.nis === 'string' ? req.body.nis.trim().slice(0, 30) : '';
   const namaSiswa =
     typeof req.body?.nama_siswa === 'string' ? req.body.nama_siswa.trim().slice(0, 120) : '';
-  const eventType =
-    req.body?.eventType === 'pulang' ? 'pulang' : 'masuk';
+  const eventType = req.body?.eventType === 'pulang' ? 'pulang' : 'masuk';
 
   const normalizedPhone = normalizeServerWaPhone(phoneRaw);
   if (!normalizedPhone) {
     res.status(400).json({
       success: false,
-      configured: Boolean((process.env.WHATSAPP_API_TOKEN || '').trim()),
+      configured: Boolean(token),
       sent: false,
       detail: 'Nomor WhatsApp orang tua tidak valid.',
     });
@@ -1452,28 +1579,82 @@ app.post('/api/whatsapp/send', requireFirebaseStaff, async (req, res) => {
   if (!messageRaw || messageRaw.length > 1500) {
     res.status(400).json({
       success: false,
-      configured: Boolean((process.env.WHATSAPP_API_TOKEN || '').trim()),
+      configured: Boolean(token),
       sent: false,
       detail: 'Isi pesan harus antara 1 sampai 1500 karakter.',
     });
     return;
   }
 
-  const result = await sendViaWhatsAppGateway({
+  if (!token) {
+    res.json({
+      success: false,
+      configured: false,
+      sent: false,
+      queued: false,
+      normalizedPhone,
+      code: 'GATEWAY_NOT_CONFIGURED',
+      detail: 'Gateway WhatsApp server belum dikonfigurasi (WHATSAPP_API_TOKEN belum diisi di Secrets).',
+    });
+    return;
+  }
+
+  if (waQueue.length >= MAX_WA_QUEUE_SIZE) {
+    res.status(429).json({
+      success: false,
+      configured: true,
+      sent: false,
+      queued: false,
+      normalizedPhone,
+      code: 'QUEUE_FULL',
+      detail: `Antrean WhatsApp penuh (maksimal ${MAX_WA_QUEUE_SIZE} pesan). Coba lagi beberapa saat.`,
+    });
+    return;
+  }
+
+  const jobId = `wa_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const queueIndexBeforePush = waQueue.length;
+  const baseWaitSeconds = Math.ceil(getNextWaSendWaitMs() / 1000);
+  const additionalInFlightSeconds = waQueueProcessing ? Math.round(WA_QUEUE_DELAY_MS / 1000) : 0;
+  const estimatedDelaySeconds =
+    baseWaitSeconds +
+    additionalInFlightSeconds +
+    queueIndexBeforePush * Math.round(WA_QUEUE_DELAY_MS / 1000);
+  const queuePosition = queueIndexBeforePush + (waQueueProcessing ? 2 : 1);
+
+  const job: WaQueueJob = {
+    id: jobId,
     phone: normalizedPhone,
     message: messageRaw,
     nis,
-    nama_siswa: namaSiswa,
+    nama_siswa: namaSiswa || nis || 'Siswa',
     eventType,
-  });
+    status: 'waiting',
+    detail:
+      estimatedDelaySeconds <= 1
+        ? `Siap dikirim ke ${normalizedPhone} (antrean #1).`
+        : `Menunggu antrean #${queuePosition} (jeda 20 dtk/pesan, estimasi ±${estimatedDelaySeconds} dtk).`,
+    enqueuedAt: Date.now(),
+    sentAt: null,
+  };
+
+  waQueue.push(job);
+  recordWaJobHistory(job);
+  scheduleNextWaQueueTick();
 
   res.json({
-    success: result.sent,
-    configured: result.configured,
-    sent: result.sent,
+    success: true,
+    configured: true,
+    sent: true,
+    queued: true,
+    queuePosition,
+    estimatedDelaySeconds,
     normalizedPhone,
-    code: result.code,
-    detail: result.detail,
+    code: 'QUEUED',
+    detail:
+      estimatedDelaySeconds <= 1
+        ? `Masuk antrean #1 — pesan ke ${normalizedPhone} segera dikirim (jeda 20 dtk antar pesan).`
+        : `Masuk antrean #${queuePosition} — estimasi terkirim ±${estimatedDelaySeconds} detik lagi (jeda 20 dtk/pesan).`,
   });
 });
 
@@ -1499,6 +1680,7 @@ app.post('/api/whatsapp/test', requireFirebaseStaff, requireFirebaseAdmin, async
     return;
   }
 
+  lastWaAttemptAtMs = Date.now();
   const result = await sendViaWhatsAppGateway({
     phone: normalizedPhone,
     message: messageRaw,

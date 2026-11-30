@@ -47,6 +47,10 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
+          navigateFallbackDenylist: [/^\/api\//],
           globPatterns: ['**/*.{js,css,html,svg,jpg,woff,woff2}'],
           globIgnores: ['**/pwa-*.png', '**/apple-touch-icon.png', '**/favicon.ico'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,

@@ -2,6 +2,7 @@ import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Check,
+  Clock,
   Copy,
   Database,
   ExternalLink,
@@ -28,10 +29,18 @@ import {
   subscribeStaffRoles,
   subscribeWaConfig,
 } from '../lib/firestoreService';
-import { AuthUser, Pengaturan, StaffMember, WaConfig, WaLogItem, WaSendResult } from '../types';
+import {
+  AuthUser,
+  Pengaturan,
+  StaffMember,
+  WaConfig,
+  WaGatewayStatus,
+  WaLogItem,
+  WaSendResult,
+} from '../types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { downloadMysqlSchemaFile, getPwabuilderUrl } from '../utils/packageExporter';
-import { fetchWaGatewayStatus, sendWaTestMessage } from '../lib/whatsappService';
+import { clearWaQueue, fetchWaGatewayStatus, sendWaTestMessage } from '../lib/whatsappService';
 import { auth } from '../lib/firebase';
 
 interface PengaturanPageProps {
@@ -44,10 +53,8 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
   const [form, setForm] = useState<Pengaturan>(pengaturan || DEFAULT_PENGATURAN);
   const [waForm, setWaForm] = useState<WaConfig>(DEFAULT_WA_CONFIG);
   const [waLogs, setWaLogs] = useState<WaLogItem[]>([]);
-  const [waGatewayStatus, setWaGatewayStatus] = useState<{
-    configured: boolean;
-    provider: string;
-  } | null>(null);
+  const [waGatewayStatus, setWaGatewayStatus] = useState<WaGatewayStatus | null>(null);
+  const [clearingQueue, setClearingQueue] = useState(false);
   const [savingWa, setSavingWa] = useState(false);
   const [testPhone, setTestPhone] = useState('');
   const [testingWa, setTestingWa] = useState(false);
@@ -91,6 +98,15 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
       unsubWaLogs();
     };
   }, []);
+
+  useEffect(() => {
+    if (tab !== 'whatsapp') return;
+    fetchWaGatewayStatus().then((st) => setWaGatewayStatus(st));
+    const interval = setInterval(() => {
+      fetchWaGatewayStatus().then((st) => setWaGatewayStatus(st));
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [tab]);
 
   useEffect(() => {
     if (!appOrigin) return;
@@ -225,6 +241,7 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
         uid: currentUser.uid,
       });
       setTestResult(res);
+      fetchWaGatewayStatus().then((st) => setWaGatewayStatus(st));
     } catch (err: unknown) {
       setNotice({
         type: 'err',
@@ -232,6 +249,30 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
       });
     } finally {
       setTestingWa(false);
+    }
+  }
+
+  async function handleClearWaQueue() {
+    setClearingQueue(true);
+    setNotice(null);
+    try {
+      const cleared = await clearWaQueue();
+      const st = await fetchWaGatewayStatus();
+      setWaGatewayStatus(st);
+      setNotice({
+        type: 'ok',
+        text:
+          cleared > 0
+            ? `${cleared} pesan dalam antrean WhatsApp berhasil dibatalkan.`
+            : 'Antrean WhatsApp sudah kosong.',
+      });
+    } catch (err: unknown) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal mengosongkan antrean WhatsApp.',
+      });
+    } finally {
+      setClearingQueue(false);
     }
   }
 
@@ -450,9 +491,13 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
               >
                 {waGatewayStatus.configured ? (
                   <p>
-                    <strong>Gateway Server Aktif ({waGatewayStatus.provider}):</strong> Pesan
-                    WhatsApp akan langsung dikirim otomatis di latar belakang setiap kali scan
-                    datang/pulang berhasil.
+                    <strong>
+                      Gateway Server Aktif ({waGatewayStatus.provider}) · Antrean Jeda{' '}
+                      {waGatewayStatus.delaySeconds} Detik/Pesan:
+                    </strong>{' '}
+                    Setiap pesan otomatis masuk antrean terpusat di server dan dikirim satu per satu
+                    dengan jeda minimal {waGatewayStatus.delaySeconds} detik agar aman dari blokir
+                    spam WhatsApp saat siswa scan QR bersamaan.
                   </p>
                 ) : (
                   <div className="space-y-1">
@@ -628,6 +673,80 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
                 </div>
               )}
             </form>
+
+            {waGatewayStatus?.configured && (
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <h3 className="font-display text-sm font-bold text-slate-900">
+                      Antrean Jeda {waGatewayStatus.delaySeconds} Detik/Pesan
+                    </h3>
+                  </div>
+                  {waGatewayStatus.queueLength > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearWaQueue}
+                      disabled={clearingQueue}
+                      className="px-2.5 py-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-semibold text-rose-700 cursor-pointer disabled:opacity-60"
+                    >
+                      {clearingQueue ? 'Membatalkan...' : 'Kosongkan Antrean'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="px-5 py-3 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-xs">
+                  <span className="text-slate-600">
+                    Dalam antrean:{' '}
+                    <strong className="font-mono text-slate-900">
+                      {waGatewayStatus.queueLength} pesan
+                    </strong>
+                  </span>
+                  <span className="font-mono text-slate-600">
+                    {waGatewayStatus.isProcessing
+                      ? 'Sedang mengirim...'
+                      : waGatewayStatus.nextSendInSeconds > 0
+                      ? `Berikutnya dalam ${waGatewayStatus.nextSendInSeconds} dtk`
+                      : 'Siap kirim'}
+                  </span>
+                </div>
+
+                {waGatewayStatus.recentJobs.length > 0 && (
+                  <div className="divide-y divide-slate-100 max-h-[220px] overflow-y-auto">
+                    {waGatewayStatus.recentJobs.slice(0, 8).map((job) => (
+                      <div key={job.id} className="px-4 py-2.5 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-semibold text-slate-900 truncate">
+                            {job.nama_siswa}
+                          </p>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                              job.status === 'sent'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : job.status === 'sending'
+                                ? 'bg-blue-100 text-blue-800'
+                                : job.status === 'waiting'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-rose-100 text-rose-800'
+                            }`}
+                          >
+                            {job.status === 'sent'
+                              ? 'Terkirim'
+                              : job.status === 'sending'
+                              ? 'Mengirim'
+                              : job.status === 'waiting'
+                              ? 'Menunggu'
+                              : 'Gagal'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-500">{job.phone}</p>
+                        <p className="text-[11px] text-slate-600 line-clamp-1">{job.detail}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">

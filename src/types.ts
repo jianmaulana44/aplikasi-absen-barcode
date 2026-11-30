@@ -106,13 +106,39 @@ export interface WaLogItem {
   recordedByUid?: string;
 }
 
+export interface WaQueueJobItem {
+  id: string;
+  nis: string;
+  nama_siswa: string;
+  phone: string;
+  eventType: string;
+  status: 'waiting' | 'sending' | 'sent' | 'failed';
+  detail: string;
+  enqueuedAt: number;
+  sentAt: number | null;
+}
+
+export interface WaGatewayStatus {
+  configured: boolean;
+  provider: string;
+  delaySeconds: number;
+  queueLength: number;
+  isProcessing: boolean;
+  nextSendInSeconds: number;
+  recentJobs: WaQueueJobItem[];
+}
+
 export interface WaSendResult {
   sent: boolean;
   configured: boolean;
+  queued?: boolean;
+  queuePosition?: number;
+  estimatedDelaySeconds?: number;
   statusKirim: WaSendStatus;
   normalizedPhone: string;
   message: string;
   fallbackUrl: string;
   detail: string;
 }
+
 

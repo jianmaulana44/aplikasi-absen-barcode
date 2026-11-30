@@ -5,7 +5,7 @@ import {
   getJakartaNow,
   recordWaLog,
 } from './firestoreService';
-import { Pengaturan, Siswa, WaConfig, WaSendResult } from '../types';
+import { Pengaturan, Siswa, WaConfig, WaGatewayStatus, WaSendResult } from '../types';
 
 export function normalizePhoneIndonesia(raw: string): string | null {
   const digits = raw.replace(/\D/g, '');
@@ -54,10 +54,20 @@ export function formatWaTemplate(
     .replace(/\{nama_sekolah\}/g, vars.nama_sekolah);
 }
 
-export async function fetchWaGatewayStatus(): Promise<{ configured: boolean; provider: string }> {
+const DEFAULT_GATEWAY_STATUS: WaGatewayStatus = {
+  configured: false,
+  provider: 'fonnte',
+  delaySeconds: 20,
+  queueLength: 0,
+  isProcessing: false,
+  nextSendInSeconds: 0,
+  recentJobs: [],
+};
+
+export async function fetchWaGatewayStatus(): Promise<WaGatewayStatus> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
-    return { configured: false, provider: 'fonnte' };
+    return DEFAULT_GATEWAY_STATUS;
   }
 
   try {
@@ -68,16 +78,40 @@ export async function fetchWaGatewayStatus(): Promise<{ configured: boolean; pro
       },
     });
     if (!res.ok) {
-      return { configured: false, provider: 'fonnte' };
+      return DEFAULT_GATEWAY_STATUS;
     }
-    const data = (await res.json()) as { configured?: boolean; provider?: string };
+    const data = (await res.json()) as Partial<WaGatewayStatus>;
     return {
       configured: Boolean(data.configured),
       provider: data.provider || 'fonnte',
+      delaySeconds: typeof data.delaySeconds === 'number' ? data.delaySeconds : 20,
+      queueLength: typeof data.queueLength === 'number' ? data.queueLength : 0,
+      isProcessing: Boolean(data.isProcessing),
+      nextSendInSeconds: typeof data.nextSendInSeconds === 'number' ? data.nextSendInSeconds : 0,
+      recentJobs: Array.isArray(data.recentJobs) ? data.recentJobs : [],
     };
   } catch {
-    return { configured: false, provider: 'fonnte' };
+    return DEFAULT_GATEWAY_STATUS;
   }
+}
+
+export async function clearWaQueue(): Promise<number> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Sesi login tidak valid.');
+  }
+  const token = await currentUser.getIdToken();
+  const res = await fetch('/api/whatsapp/queue/clear', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  const data = (await res.json()) as { success?: boolean; clearedCount?: number; message?: string };
+  if (!res.ok || !data.success) {
+    throw new Error(data.message || 'Gagal mengosongkan antrean WhatsApp.');
+  }
+  return data.clearedCount || 0;
 }
 
 export async function triggerParentWhatsAppNotification(params: {
@@ -187,6 +221,9 @@ export async function triggerParentWhatsAppNotification(params: {
       success?: boolean;
       configured?: boolean;
       sent?: boolean;
+      queued?: boolean;
+      queuePosition?: number;
+      estimatedDelaySeconds?: number;
       detail?: string;
       message?: string;
     } = {};
@@ -206,7 +243,7 @@ export async function triggerParentWhatsAppNotification(params: {
       data.detail ||
       data.message ||
       (data.sent
-        ? `Notifikasi WhatsApp terkirim ke ${normalizedPhone}.`
+        ? `Notifikasi WhatsApp masuk antrean untuk ${normalizedPhone}.`
         : `Gagal mengirim notifikasi WhatsApp (HTTP ${res.status}).`);
 
     await recordWaLog({
@@ -225,6 +262,9 @@ export async function triggerParentWhatsAppNotification(params: {
     return {
       sent: Boolean(data.sent),
       configured: data.configured !== false,
+      queued: Boolean(data.queued),
+      queuePosition: data.queuePosition,
+      estimatedDelaySeconds: data.estimatedDelaySeconds,
       statusKirim,
       normalizedPhone,
       message,
