@@ -19,6 +19,8 @@ import {
   AbsensiLogItem,
   AbsensiStatus,
   Pengaturan,
+  PortalOrtuHistoryItem,
+  PortalOrtuSummary,
   Siswa,
   StaffMember,
   UserRole,
@@ -372,6 +374,13 @@ export async function saveSiswaRecord(
         updatedAt: serverTimestamp(),
       });
     }
+    await syncPortalOrtuForStudent({
+      nis,
+      nama_siswa: data.nama_siswa.trim(),
+      kelas: normalizedKelas,
+      jurusan: data.jurusan.trim(),
+      status_aktif: data.status_aktif,
+    });
   } catch (err) {
     if (err instanceof Error && err.message.includes('sudah terdaftar')) throw err;
     handleFirestoreError(err, isEdit ? OperationType.UPDATE : OperationType.CREATE, `siswa/${nis}`);
@@ -381,6 +390,7 @@ export async function saveSiswaRecord(
 export async function deleteSiswaRecord(nis: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'siswa', nis));
+    await deleteDoc(doc(db, 'portal_ortu', nis)).catch(() => {});
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `siswa/${nis}`);
   }
@@ -391,12 +401,13 @@ export async function deleteMultipleSiswaRecords(nisList: string[]): Promise<num
   if (unique.length === 0) return 0;
 
   try {
-    const CHUNK = 450;
+    const CHUNK = 220;
     for (let i = 0; i < unique.length; i += CHUNK) {
       const slice = unique.slice(i, i + CHUNK);
       const batch = writeBatch(db);
       for (const nis of slice) {
         batch.delete(doc(db, 'siswa', nis));
+        batch.delete(doc(db, 'portal_ortu', nis));
       }
       await batch.commit();
     }
@@ -509,6 +520,7 @@ export async function importSiswaRows(
         }
         await batch.commit();
       }
+      void syncAllPortalOrtuFromFirestore().catch(() => {});
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'siswa/batch_import');
     }
@@ -749,38 +761,61 @@ export async function processQrScanFirestore(params: {
 
   if (typeof navigator === 'undefined' || navigator.onLine) {
     try {
-      return await runTransaction(db, async (tx) => {
+      const txRes = await runTransaction(db, async (tx) => {
         const snap = await tx.get(absRef);
         const decision = evaluateAndPrepare(snap.exists() ? snap.data() : undefined);
         if (decision.done) {
-          return decision.result;
+          return { result: decision.result, syncEntry: null as PortalOrtuHistoryItem | null };
         }
         if (decision.op === 'create') {
           tx.set(absRef, decision.payload);
           return {
-            success: true,
-            code: decision.status === 'Terlambat' ? 'OK_LATE' : 'OK_IN',
-            message:
-              decision.status === 'Terlambat'
-                ? `Absen Masuk tercatat TERLAMBAT pada pukul ${jam}.`
-                : `Absen Masuk berhasil dicatat pada pukul ${jam}.`,
-            siswa,
-            status: decision.status,
-            jamScan: jam,
-            actionMode: 'masuk',
+            result: {
+              success: true,
+              code: decision.status === 'Terlambat' ? 'OK_LATE' : 'OK_IN',
+              message:
+                decision.status === 'Terlambat'
+                  ? `Absen Masuk tercatat TERLAMBAT pada pukul ${jam}.`
+                  : `Absen Masuk berhasil dicatat pada pukul ${jam}.`,
+              siswa,
+              status: decision.status,
+              jamScan: jam,
+              actionMode: 'masuk',
+            },
+            syncEntry: {
+              tanggal,
+              status: decision.status,
+              jam_masuk: jam,
+              jam_pulang: '',
+              keterangan: '',
+            },
           };
         }
         tx.update(absRef, decision.payload);
+        const existingData = snap.data() || {};
         return {
-          success: true,
-          code: 'OK_OUT',
-          message: `Absen Pulang berhasil dicatat pada pukul ${jam}.`,
-          siswa,
-          status: 'Pulang',
-          jamScan: jam,
-          actionMode: 'pulang',
+          result: {
+            success: true,
+            code: 'OK_OUT',
+            message: `Absen Pulang berhasil dicatat pada pukul ${jam}.`,
+            siswa,
+            status: 'Pulang',
+            jamScan: jam,
+            actionMode: 'pulang',
+          },
+          syncEntry: {
+            tanggal,
+            status: (String(existingData.status || 'Hadir') as AbsensiStatus),
+            jam_masuk: String(existingData.jam_masuk || ''),
+            jam_pulang: jam,
+            keterangan: String(existingData.keterangan || ''),
+          },
         };
       });
+      if (txRes.syncEntry) {
+        void syncPortalOrtuForStudent(siswa, txRes.syncEntry);
+      }
+      return txRes.result;
     } catch (err: unknown) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -808,6 +843,13 @@ export async function processQrScanFirestore(params: {
   try {
     if (decision.op === 'create') {
       await setDoc(absRef, decision.payload);
+      void syncPortalOrtuForStudent(siswa, {
+        tanggal,
+        status: decision.status,
+        jam_masuk: jam,
+        jam_pulang: '',
+        keterangan: '',
+      });
       return {
         success: true,
         code: decision.status === 'Terlambat' ? 'OK_LATE' : 'OK_IN',
@@ -822,6 +864,14 @@ export async function processQrScanFirestore(params: {
       };
     }
     await updateDoc(absRef, decision.payload);
+    const exData = existingSnap.data() || {};
+    void syncPortalOrtuForStudent(siswa, {
+      tanggal,
+      status: (String(exData.status || 'Hadir') as AbsensiStatus),
+      jam_masuk: String(exData.jam_masuk || ''),
+      jam_pulang: jam,
+      keterangan: String(exData.keterangan || ''),
+    });
     return {
       success: true,
       code: 'OK_OUT',
@@ -865,6 +915,13 @@ export async function submitManualAttendanceFirestore(params: {
         recordedByUid: params.uid,
         updatedAt: serverTimestamp(),
       });
+      void syncPortalOrtuForStudent(params.siswa, {
+        tanggal,
+        status: params.status,
+        jam_masuk: String(jamMasuk || ex.jam_masuk || ''),
+        jam_pulang: String(ex.jam_pulang || ''),
+        keterangan: ket,
+      });
     } else {
       await setDoc(absRef, {
         nis: params.siswa.nis,
@@ -880,6 +937,13 @@ export async function submitManualAttendanceFirestore(params: {
         petugas_piket: params.petugasName,
         recordedByUid: params.uid,
         updatedAt: serverTimestamp(),
+      });
+      void syncPortalOrtuForStudent(params.siswa, {
+        tanggal,
+        status: params.status,
+        jam_masuk: jamMasuk,
+        jam_pulang: '',
+        keterangan: ket,
       });
     }
   } catch (err) {
@@ -954,6 +1018,17 @@ export async function generateAlpaOtomatisFirestore(params: {
       });
     }
     await batch.commit();
+    void Promise.all(
+      missing.map((s) =>
+        syncPortalOrtuForStudent(s, {
+          tanggal: params.tanggal,
+          status: 'Alpa',
+          jam_masuk: '',
+          jam_pulang: '',
+          keterangan: 'Generate Alpa Otomatis',
+        })
+      )
+    );
     return missing.length;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'absensi/generate_alpa');
@@ -1144,4 +1219,264 @@ export function subscribeRecentWaLogs(
     }
   );
 }
+
+export function buildPortalLookupId(kelas: string, namaSiswa: string): string {
+  const cleanKelas = kelas
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const cleanNama = namaSiswa
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return `${cleanKelas}__${cleanNama}`.slice(0, 120);
+}
+
+function sanitizeHistoryList(raw: unknown): PortalOrtuHistoryItem[] {
+  if (!Array.isArray(raw)) return [];
+  const validStatuses = new Set<AbsensiStatus>(['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Alpa']);
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const st = String(item.status || '') as AbsensiStatus;
+      return {
+        tanggal: String(item.tanggal || '').slice(0, 10),
+        status: validStatuses.has(st) ? st : 'Hadir',
+        jam_masuk: String(item.jam_masuk || '').slice(0, 8),
+        jam_pulang: String(item.jam_pulang || '').slice(0, 8),
+        keterangan: String(item.keterangan || '').slice(0, 255),
+      };
+    })
+    .filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.tanggal))
+    .sort((a, b) => b.tanggal.localeCompare(a.tanggal))
+    .slice(0, 14);
+}
+
+export async function syncPortalOrtuForStudent(
+  siswa: Pick<Siswa, 'nis' | 'nama_siswa' | 'kelas' | 'jurusan' | 'status_aktif'>,
+  absensiEntry?: PortalOrtuHistoryItem
+): Promise<void> {
+  const nis = siswa.nis.trim();
+  if (!nis || !/^[a-zA-Z0-9_-]+$/.test(nis)) return;
+
+  try {
+    const portalRef = doc(db, 'portal_ortu', nis);
+    let existingHistory: PortalOrtuHistoryItem[] = [];
+    const existingSnap = await getDoc(portalRef);
+    if (existingSnap.exists()) {
+      existingHistory = sanitizeHistoryList(existingSnap.data().riwayat);
+    }
+
+    if (absensiEntry && /^\d{4}-\d{2}-\d{2}$/.test(absensiEntry.tanggal)) {
+      const filtered = existingHistory.filter((item) => item.tanggal !== absensiEntry.tanggal);
+      existingHistory = [
+        {
+          tanggal: absensiEntry.tanggal,
+          status: absensiEntry.status,
+          jam_masuk: absensiEntry.jam_masuk.slice(0, 8),
+          jam_pulang: absensiEntry.jam_pulang.slice(0, 8),
+          keterangan: absensiEntry.keterangan.slice(0, 255),
+        },
+        ...filtered,
+      ]
+        .sort((a, b) => b.tanggal.localeCompare(a.tanggal))
+        .slice(0, 14);
+    }
+
+    const latest = existingHistory[0];
+    const cleanKelas = siswa.kelas.trim().slice(0, 20);
+    const cleanNama = siswa.nama_siswa.trim().slice(0, 120);
+
+    await setDoc(portalRef, {
+      nis,
+      nama_siswa: cleanNama,
+      kelas: cleanKelas,
+      jurusan: siswa.jurusan.trim().slice(0, 60),
+      status_aktif: siswa.status_aktif,
+      tanggal_terakhir: latest ? latest.tanggal : '',
+      status_terakhir: latest ? latest.status : '',
+      jam_masuk_terakhir: latest ? latest.jam_masuk : '',
+      jam_pulang_terakhir: latest ? latest.jam_pulang : '',
+      keterangan_terakhir: latest ? latest.keterangan : '',
+      riwayat: existingHistory,
+      updatedAt: serverTimestamp(),
+    });
+
+    const lookupId = buildPortalLookupId(cleanKelas, cleanNama);
+    if (lookupId && /^[a-zA-Z0-9_-]+$/.test(lookupId)) {
+      await setDoc(doc(db, 'portal_ortu_lookup', lookupId), {
+        nis,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.warn('Sinkronisasi portal orang tua tertunda:', err);
+  }
+}
+
+export async function syncAllPortalOrtuFromFirestore(): Promise<number> {
+  const { tanggal } = getJakartaNow();
+  const baseDate = new Date(`${tanggal}T00:00:00Z`);
+  baseDate.setUTCDate(baseDate.getUTCDate() - 21);
+  const cutoffDate = baseDate.toISOString().slice(0, 10);
+
+  const [siswaSnap, absSnap] = await Promise.all([
+    getDocs(collection(db, 'siswa')),
+    getDocs(query(collection(db, 'absensi'), where('tanggal', '>=', cutoffDate))),
+  ]);
+
+  const historyByNis = new Map<string, PortalOrtuHistoryItem[]>();
+  for (const d of absSnap.docs) {
+    const a = d.data() as Omit<AbsensiLogItem, 'id_absen'>;
+    if (!a.nis || !/^\d{4}-\d{2}-\d{2}$/.test(a.tanggal || '')) continue;
+    const list = historyByNis.get(a.nis) || [];
+    list.push({
+      tanggal: a.tanggal,
+      status: a.status,
+      jam_masuk: (a.jam_masuk || '').slice(0, 8),
+      jam_pulang: (a.jam_pulang || '').slice(0, 8),
+      keterangan: (a.keterangan || '').slice(0, 255),
+    });
+    historyByNis.set(a.nis, list);
+  }
+
+  const students = siswaSnap.docs
+    .map((d) => d.data() as Omit<Siswa, 'id_siswa'>)
+    .filter((s) => s.nis && /^[a-zA-Z0-9_-]+$/.test(s.nis) && s.nama_siswa && s.kelas && s.jurusan);
+
+  const CHUNK = 180;
+  for (let i = 0; i < students.length; i += CHUNK) {
+    const slice = students.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    for (const s of slice) {
+      const rawList = historyByNis.get(s.nis) || [];
+      const dedup = new Map<string, PortalOrtuHistoryItem>();
+      for (const item of rawList) {
+        dedup.set(item.tanggal, item);
+      }
+      const riwayat = Array.from(dedup.values())
+        .sort((a, b) => b.tanggal.localeCompare(a.tanggal))
+        .slice(0, 14);
+      const latest = riwayat[0];
+      const cleanKelas = s.kelas.trim().slice(0, 20);
+      const cleanNama = s.nama_siswa.trim().slice(0, 120);
+
+      batch.set(doc(db, 'portal_ortu', s.nis), {
+        nis: s.nis,
+        nama_siswa: cleanNama,
+        kelas: cleanKelas,
+        jurusan: s.jurusan.trim().slice(0, 60),
+        status_aktif: s.status_aktif,
+        tanggal_terakhir: latest ? latest.tanggal : '',
+        status_terakhir: latest ? latest.status : '',
+        jam_masuk_terakhir: latest ? latest.jam_masuk : '',
+        jam_pulang_terakhir: latest ? latest.jam_pulang : '',
+        keterangan_terakhir: latest ? latest.keterangan : '',
+        riwayat,
+        updatedAt: serverTimestamp(),
+      });
+
+      const lookupId = buildPortalLookupId(cleanKelas, cleanNama);
+      if (lookupId && /^[a-zA-Z0-9_-]+$/.test(lookupId)) {
+        batch.set(doc(db, 'portal_ortu_lookup', lookupId), {
+          nis: s.nis,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await batch.commit();
+  }
+
+  return students.length;
+}
+
+export async function fetchPublicPengaturan(): Promise<Pengaturan> {
+  try {
+    const snap = await getDoc(doc(db, 'pengaturan', 'main'));
+    if (snap.exists()) {
+      return snap.data() as Pengaturan;
+    }
+  } catch {
+    // Fall back cleanly to default school configuration
+  }
+  return DEFAULT_PENGATURAN;
+}
+
+export async function fetchPortalOrtuByNis(nisInput: string): Promise<PortalOrtuSummary | null> {
+  const nis = nisInput.trim();
+  if (!nis || !/^[a-zA-Z0-9_-]{1,30}$/.test(nis)) {
+    return null;
+  }
+  const snap = await getDoc(doc(db, 'portal_ortu', nis));
+  if (!snap.exists()) return null;
+  const d = snap.data() as Partial<PortalOrtuSummary>;
+  return {
+    nis: String(d.nis || nis),
+    nama_siswa: String(d.nama_siswa || ''),
+    kelas: String(d.kelas || ''),
+    jurusan: String(d.jurusan || ''),
+    status_aktif: d.status_aktif || 'aktif',
+    tanggal_terakhir: String(d.tanggal_terakhir || ''),
+    status_terakhir: (d.status_terakhir || '') as '' | AbsensiStatus,
+    jam_masuk_terakhir: String(d.jam_masuk_terakhir || ''),
+    jam_pulang_terakhir: String(d.jam_pulang_terakhir || ''),
+    keterangan_terakhir: String(d.keterangan_terakhir || ''),
+    riwayat: sanitizeHistoryList(d.riwayat),
+  };
+}
+
+export function subscribePortalOrtuByNis(
+  nisInput: string,
+  onData: (data: PortalOrtuSummary | null) => void,
+  onErr?: (err: Error) => void
+): () => void {
+  const nis = nisInput.trim();
+  if (!nis || !/^[a-zA-Z0-9_-]{1,30}$/.test(nis)) {
+    onData(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'portal_ortu', nis),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const d = snap.data() as Partial<PortalOrtuSummary>;
+      onData({
+        nis: String(d.nis || nis),
+        nama_siswa: String(d.nama_siswa || ''),
+        kelas: String(d.kelas || ''),
+        jurusan: String(d.jurusan || ''),
+        status_aktif: d.status_aktif || 'aktif',
+        tanggal_terakhir: String(d.tanggal_terakhir || ''),
+        status_terakhir: (d.status_terakhir || '') as '' | AbsensiStatus,
+        jam_masuk_terakhir: String(d.jam_masuk_terakhir || ''),
+        jam_pulang_terakhir: String(d.jam_pulang_terakhir || ''),
+        keterangan_terakhir: String(d.keterangan_terakhir || ''),
+        riwayat: sanitizeHistoryList(d.riwayat),
+      });
+    },
+    (error) => {
+      if (onErr) onErr(error);
+    }
+  );
+}
+
+export async function findPortalOrtuNisByClassAndName(
+  kelas: string,
+  namaSiswa: string
+): Promise<string | null> {
+  const lookupId = buildPortalLookupId(kelas, namaSiswa);
+  if (!lookupId || !/^[a-zA-Z0-9_-]{3,120}$/.test(lookupId)) {
+    return null;
+  }
+  const snap = await getDoc(doc(db, 'portal_ortu_lookup', lookupId));
+  if (!snap.exists()) return null;
+  const nis = String(snap.data().nis || '').trim();
+  return nis || null;
+}
+
 

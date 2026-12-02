@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -1338,6 +1339,14 @@ async function sendViaWhatsAppGateway(params: {
         phone: params.phone,
         message: params.message,
       };
+    } else if (provider === 'traccar' || provider === 'traccar_sms') {
+      targetUrl = validateHttpsGatewayUrl(customGatewayUrl || 'https://www.traccar.org/sms/');
+      headers.Authorization = token;
+      const e164Phone = params.phone.startsWith('+') ? params.phone : `+${params.phone}`;
+      payload = {
+        to: e164Phone,
+        message: params.message,
+      };
     } else if (provider === 'webhook') {
       if (!customGatewayUrl) {
         return {
@@ -1398,11 +1407,16 @@ async function sendViaWhatsAppGateway(params: {
       };
     }
 
+    const channelLabel =
+      provider === 'traccar' || provider === 'traccar_sms'
+        ? 'SMS otomatis (Traccar)'
+        : 'WhatsApp otomatis';
+
     return {
       sent: true,
       configured: true,
       code: 'SENT',
-      detail: `Pesan WhatsApp otomatis terkirim ke ${params.phone}.`,
+      detail: `Pesan ${channelLabel} terkirim ke ${params.phone}.`,
     };
   } catch (err: unknown) {
     return {
@@ -1978,9 +1992,16 @@ app.get(Object.keys(DYNAMIC_ICON_ROUTES), async (req, res, next) => {
 // ==========================================
 
 async function startServer() {
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        allowedHosts: true,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1992,7 +2013,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
   });
 }

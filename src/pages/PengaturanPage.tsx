@@ -9,11 +9,13 @@ import {
   MessageCircle,
   MonitorDown,
   Plus,
+  RefreshCw,
   Save,
   Send,
   Smartphone,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -28,6 +30,7 @@ import {
   subscribeRecentWaLogs,
   subscribeStaffRoles,
   subscribeWaConfig,
+  syncAllPortalOrtuFromFirestore,
 } from '../lib/firestoreService';
 import {
   AuthUser,
@@ -71,11 +74,15 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
   const [creatingUser, setCreatingUser] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [installQr, setInstallQr] = useState('');
+  const [parentPortalQr, setParentPortalQr] = useState('');
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedParentUrl, setCopiedParentUrl] = useState(false);
+  const [syncingPortal, setSyncingPortal] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const parentPortalUrl = appOrigin ? `${appOrigin}/orangtua` : '';
 
   useEffect(() => {
     if (pengaturan) setForm(pengaturan);
@@ -112,6 +119,9 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
     if (!appOrigin) return;
     QRCode.toDataURL(appOrigin, { width: 180, margin: 1 })
       .then((url) => setInstallQr(url))
+      .catch(() => {});
+    QRCode.toDataURL(`${appOrigin}/orangtua`, { width: 180, margin: 1 })
+      .then((url) => setParentPortalQr(url))
       .catch(() => {});
   }, [appOrigin]);
 
@@ -208,6 +218,32 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
     await navigator.clipboard?.writeText(appOrigin);
     setCopiedUrl(true);
     setTimeout(() => setCopiedUrl(false), 2000);
+  }
+
+  async function handleCopyParentUrl() {
+    if (!parentPortalUrl) return;
+    await navigator.clipboard?.writeText(parentPortalUrl);
+    setCopiedParentUrl(true);
+    setTimeout(() => setCopiedParentUrl(false), 2000);
+  }
+
+  async function handleSyncPortalOrtu() {
+    setSyncingPortal(true);
+    setNotice(null);
+    try {
+      const count = await syncAllPortalOrtuFromFirestore();
+      setNotice({
+        type: 'ok',
+        text: `Berhasil menyinkronkan ${count} data siswa beserta riwayat 14 hari ke Portal Pemantauan Orang Tua.`,
+      });
+    } catch (err: unknown) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menyinkronkan data Portal Orang Tua.',
+      });
+    } finally {
+      setSyncingPortal(false);
+    }
   }
 
   async function handleSaveWaConfig(e: FormEvent) {
@@ -492,13 +528,17 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
                 {waGatewayStatus.configured ? (
                   <p>
                     <strong>
-                      Gateway Server Aktif ({waGatewayStatus.provider}) · Antrean Jeda Acak{' '}
-                      {waGatewayStatus.minDelaySeconds}–{waGatewayStatus.maxDelaySeconds} Detik/Pesan:
+                      Gateway Server Aktif (
+                      {waGatewayStatus.provider === 'traccar' ||
+                      waGatewayStatus.provider === 'traccar_sms'
+                        ? 'Traccar SMS Gateway'
+                        : waGatewayStatus.provider}
+                      ) · Antrean Jeda Acak {waGatewayStatus.minDelaySeconds}–
+                      {waGatewayStatus.maxDelaySeconds} Detik/Pesan:
                     </strong>{' '}
                     Setiap pesan otomatis masuk antrean terpusat di server dan dikirim satu per satu
                     dengan jeda acak dinamis antara {waGatewayStatus.minDelaySeconds} sampai{' '}
-                    {waGatewayStatus.maxDelaySeconds} detik agar pola pengiriman terlihat alami dan
-                    lebih aman dari deteksi spam WhatsApp.
+                    {waGatewayStatus.maxDelaySeconds} detik agar aman dari batas spam.
                   </p>
                 ) : (
                   <div className="space-y-1">
@@ -506,8 +546,9 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
                       <strong>Mode Tombol WhatsApp Manual (Gateway Server Belum Diatur):</strong>{' '}
                       Untuk kirim otomatis penuh tanpa klik apa-apa, tambahkan{' '}
                       <code className="font-mono bg-white px-1 rounded">WHATSAPP_API_TOKEN</code>{' '}
-                      (mis. Fonnte/Wablas/Meta) di menu <strong>Settings → Secrets</strong> pada
-                      proyek ini.
+                      (mis. Fonnte/Wablas/Meta atau token{' '}
+                      <code className="font-mono bg-white px-1 rounded">traccar</code> untuk SMS
+                      Gateway HP) di menu <strong>Settings → Secrets</strong> pada proyek ini.
                     </p>
                     <p>
                       Selama token gateway belum dipasang, guru piket tetap mendapat tombol cepat{' '}
@@ -623,6 +664,51 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
           </form>
 
           <div className="lg:col-span-5 space-y-5">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                  <Users className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-display text-sm font-bold text-slate-900">
+                    Alternatif Gratis: Portal Orang Tua (Tanpa Login)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Bagikan tautan ini ke grup kelas agar orang tua cek kehadiran mandiri
+                  </p>
+                </div>
+              </div>
+              {parentPortalUrl && (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={parentPortalUrl}
+                    className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-slate-300 bg-slate-50 text-xs font-mono text-slate-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCopyParentUrl}
+                    className="h-9 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    {copiedParentUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedParentUrl ? 'Disalin' : 'Salin'}</span>
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={handleSyncPortalOrtu}
+                disabled={syncingPortal}
+                className="w-full h-9 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingPortal ? 'animate-spin' : ''}`} />
+                <span>
+                  {syncingPortal ? 'Menyinkronkan Data...' : 'Sinkronkan Data Siswa ke Portal Orang Tua'}
+                </span>
+              </button>
+            </div>
+
             <form
               onSubmit={handleTestWa}
               className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
@@ -1028,6 +1114,70 @@ export function PengaturanPage({ currentUser, pengaturan }: PengaturanPageProps)
                 <span>Unduh File db_absen_smk.sql</span>
               </button>
             </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 lg:col-span-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                  <Users className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold text-slate-900">
+                    Portal Pemantauan Orang Tua (Tanpa Login)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Bagikan tautan atau QR ini ke orang tua siswa untuk memantau status kehadiran harian secara langsung
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSyncPortalOrtu}
+                disabled={syncingPortal}
+                className="h-10 px-4 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingPortal ? 'animate-spin' : ''}`} />
+                <span>
+                  {syncingPortal ? 'Menyinkronkan...' : 'Sinkronkan Data Siswa ke Portal'}
+                </span>
+              </button>
+            </div>
+
+            {parentPortalQr && (
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-center gap-4">
+                <img
+                  src={parentPortalQr}
+                  alt="QR Code Portal Orang Tua"
+                  className="w-24 h-24 rounded-lg border border-slate-200 bg-white p-1 shrink-0"
+                />
+                <div className="min-w-0 space-y-2 w-full">
+                  <p className="text-xs font-semibold text-slate-800">
+                    Link Khusus Orang Tua Siswa (Buka Tanpa Login):
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={parentPortalUrl}
+                      className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-700"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCopyParentUrl}
+                      className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      {copiedParentUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedParentUrl ? 'Disalin' : 'Salin Link'}</span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Orang tua cukup memilih <strong>Kelas</strong> dan mengetik <strong>Nama Lengkap</strong> anak, lalu dapat menyimpan profil anak di HP masing-masing untuk cek 1 ketukan.
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

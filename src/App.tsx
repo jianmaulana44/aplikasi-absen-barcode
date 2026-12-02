@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, sendEmailVerification, signOut, User } from 'firebase/auth';
 import { AdminLayout, AdminTab } from './components/AdminLayout';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -9,15 +9,25 @@ import {
   ensureInitialSeedData,
   resolveStaffAccess,
   subscribePengaturan,
+  syncAllPortalOrtuFromFirestore,
 } from './lib/firestoreService';
 import { DashboardPage } from './pages/DashboardPage';
 import { KartuPage } from './pages/KartuPage';
 import { LoginPage } from './pages/LoginPage';
+import { ParentPortalPage } from './pages/ParentPortalPage';
 import { PengaturanPage } from './pages/PengaturanPage';
 import { PiketScannerPage } from './pages/PiketScannerPage';
 import { RekapPage } from './pages/RekapPage';
 import { SiswaPage } from './pages/SiswaPage';
 import { AuthUser, Pengaturan } from './types';
+
+function detectParentPortalUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname.toLowerCase().replace(/\/+$/, '');
+  if (path === '/orangtua' || path === '/pantau') return true;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('mode') === 'orangtua';
+}
 
 function formatReadableError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || 'Gagal memverifikasi akses akun.');
@@ -40,6 +50,30 @@ function AppContent() {
   const [pengaturan, setPengaturan] = useState<Pengaturan | null>(null);
   const [adminTab, setAdminTab] = useState<AdminTab>('dashboard');
   const [scannerModeForAdmin, setScannerModeForAdmin] = useState(false);
+  const [isParentPortal, setIsParentPortal] = useState<boolean>(() => detectParentPortalUrl());
+  const portalSyncedRef = useRef(false);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setIsParentPortal(detectParentPortalUrl());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const openParentPortal = useCallback(() => {
+    if (typeof window !== 'undefined' && !detectParentPortalUrl()) {
+      window.history.pushState({}, '', '/orangtua');
+    }
+    setIsParentPortal(true);
+  }, []);
+
+  const closeParentPortal = useCallback(() => {
+    if (typeof window !== 'undefined' && detectParentPortalUrl()) {
+      window.history.pushState({}, '', '/');
+    }
+    setIsParentPortal(false);
+  }, []);
 
   const processFirebaseUser = useCallback(async (fbUser: User | null): Promise<boolean> => {
     if (!fbUser) {
@@ -81,6 +115,10 @@ function AppContent() {
 
       if (access.role === 'admin') {
         await ensureInitialSeedData(fbUser.uid);
+        if (!portalSyncedRef.current) {
+          portalSyncedRef.current = true;
+          void syncAllPortalOrtuFromFirestore().catch(() => {});
+        }
       }
 
       setAuthError('');
@@ -177,6 +215,15 @@ function AppContent() {
     await signOut(auth);
   }
 
+  if (isParentPortal) {
+    return (
+      <ParentPortalPage
+        pengaturan={pengaturan}
+        onOpenStaffLogin={closeParentPortal}
+      />
+    );
+  }
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
@@ -199,6 +246,7 @@ function AppContent() {
         onResendVerification={handleResendVerification}
         onRecheckVerification={handleRecheckVerification}
         onCancelVerification={handleCancelVerification}
+        onOpenParentPortal={openParentPortal}
       />
     );
   }

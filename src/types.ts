@@ -143,4 +143,27 @@ export interface WaSendResult {
   detail: string;
 }
 
+export interface PortalOrtuHistoryItem {
+  tanggal: string;
+  status: AbsensiStatus;
+  jam_masuk: string;
+  jam_pulang: string;
+  keterangan: string;
+}
+
+export interface PortalOrtuSummary {
+  nis: string;
+  nama_siswa: string;
+  kelas: string;
+  jurusan: string;
+  status_aktif: 'aktif' | 'lulus' | 'keluar';
+  tanggal_terakhir: string;
+  status_terakhir: '' | AbsensiStatus;
+  jam_masuk_terakhir: string;
+  jam_pulang_terakhir: string;
+  keterangan_terakhir: string;
+  riwayat: PortalOrtuHistoryItem[];
+}
+
+
 

@@ -167,6 +167,48 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidPortalOrtu(data) {
+      return data.keys().hasAll([
+          'nis', 'nama_siswa', 'kelas', 'jurusan', 'status_aktif',
+          'tanggal_terakhir', 'status_terakhir', 'jam_masuk_terakhir',
+          'jam_pulang_terakhir', 'keterangan_terakhir', 'riwayat', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'nis', 'nama_siswa', 'kelas', 'jurusan', 'status_aktif',
+          'tanggal_terakhir', 'status_terakhir', 'jam_masuk_terakhir',
+          'jam_pulang_terakhir', 'keterangan_terakhir', 'riwayat', 'updatedAt'
+        ])
+        && isValidId(data.nis) && data.nis.size() <= 30
+        && data.nama_siswa is string && data.nama_siswa.size() >= 1 && data.nama_siswa.size() <= 120
+        && data.kelas is string && data.kelas.size() >= 1 && data.kelas.size() <= 20
+        && data.jurusan is string && data.jurusan.size() >= 1 && data.jurusan.size() <= 60
+        && data.status_aktif in ['aktif', 'lulus', 'keluar']
+        && data.tanggal_terakhir is string && data.tanggal_terakhir.size() <= 10
+        && data.status_terakhir in ['', 'Hadir', 'Terlambat', 'Izin', 'Sakit', 'Alpa']
+        && data.jam_masuk_terakhir is string && data.jam_masuk_terakhir.size() <= 8
+        && data.jam_pulang_terakhir is string && data.jam_pulang_terakhir.size() <= 8
+        && data.keterangan_terakhir is string && data.keterangan_terakhir.size() <= 255
+        && data.riwayat is list && data.riwayat.size() <= 14
+        && (data.riwayat.size() == 0 || (
+          data.riwayat[0] is map
+          && data.riwayat[0].keys().hasAll(['tanggal', 'status', 'jam_masuk', 'jam_pulang', 'keterangan'])
+          && data.riwayat[0].keys().hasOnly(['tanggal', 'status', 'jam_masuk', 'jam_pulang', 'keterangan'])
+          && data.riwayat[0].tanggal is string && data.riwayat[0].tanggal.size() == 10
+          && data.riwayat[0].status in ['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Alpa']
+          && data.riwayat[0].jam_masuk is string && data.riwayat[0].jam_masuk.size() <= 8
+          && data.riwayat[0].jam_pulang is string && data.riwayat[0].jam_pulang.size() <= 8
+          && data.riwayat[0].keterangan is string && data.riwayat[0].keterangan.size() <= 255
+        ))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPortalLookup(data) {
+      return data.keys().hasAll(['nis', 'updatedAt'])
+        && data.keys().hasOnly(['nis', 'updatedAt'])
+        && isValidId(data.nis) && data.nis.size() <= 30
+        && data.updatedAt == request.time;
+    }
+
     match /test/connection {
       allow get: if isSignedIn();
     }
@@ -242,5 +284,27 @@ service cloud.firestore {
       allow create: if isValidId(logId) && isStaff() && isValidWaLog(incoming());
       allow delete: if isValidId(logId) && isAdmin();
     }
+
+    match /portal_ortu/{portalId} {
+      allow get: if isValidId(portalId);
+      allow create: if isValidId(portalId)
+        && portalId == incoming().nis
+        && isStaff()
+        && isValidPortalOrtu(incoming());
+      allow update: if isValidId(portalId)
+        && isStaff()
+        && isValidPortalOrtu(incoming())
+        && incoming().nis == existing().nis;
+      allow delete: if isValidId(portalId) && isAdmin();
+    }
+
+    match /portal_ortu_lookup/{lookupId} {
+      allow get: if isValidId(lookupId);
+      allow create, update: if isValidId(lookupId)
+        && isStaff()
+        && isValidPortalLookup(incoming());
+      allow delete: if isValidId(lookupId) && isAdmin();
+    }
   }
 }
+

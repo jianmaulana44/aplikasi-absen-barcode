@@ -155,6 +155,49 @@
         "recordedByUid",
         "createdAt"
       ]
+    },
+    "PortalOrtu": {
+      "title": "Ringkasan Kehadiran Publik Orang Tua",
+      "description": "Data kehadiran non-sensitif tanpa PII untuk pemantauan orang tua berdasarkan NIS.",
+      "type": "object",
+      "properties": {
+        "nis": { "type": "string", "minLength": 1, "maxLength": 30, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nama_siswa": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "kelas": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "jurusan": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status_aktif": { "type": "string", "enum": ["aktif", "lulus", "keluar"] },
+        "tanggal_terakhir": { "type": "string", "maxLength": 10 },
+        "status_terakhir": { "type": "string", "enum": ["", "Hadir", "Terlambat", "Izin", "Sakit", "Alpa"] },
+        "jam_masuk_terakhir": { "type": "string", "maxLength": 8 },
+        "jam_pulang_terakhir": { "type": "string", "maxLength": 8 },
+        "keterangan_terakhir": { "type": "string", "maxLength": 255 },
+        "riwayat": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "nis",
+        "nama_siswa",
+        "kelas",
+        "jurusan",
+        "status_aktif",
+        "tanggal_terakhir",
+        "status_terakhir",
+        "jam_masuk_terakhir",
+        "jam_pulang_terakhir",
+        "keterangan_terakhir",
+        "riwayat",
+        "updatedAt"
+      ]
+    },
+    "PortalOrtuLookup": {
+      "title": "Indeks Pencarian Nama dan Kelas Orang Tua",
+      "description": "Pemetaan non-PII dari kelas dan nama siswa ke NIS untuk pencarian tunggal.",
+      "type": "object",
+      "properties": {
+        "nis": { "type": "string", "minLength": 1, "maxLength": 30, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nis", "updatedAt"]
     }
   },
   "firestore": {
@@ -181,6 +224,15 @@
     "/wa_logs/{logId}": {
       "schema": { "$ref": "#/entities/WaLog" },
       "description": "Riwayat pengiriman notifikasi WhatsApp otomatis ke orang tua siswa."
+    },
+    "/portal_ortu/{portalId}": {
+      "schema": { "$ref": "#/entities/PortalOrtu" },
+      "description": "Ringkasan kehadiran bebas-PII per NIS untuk akses baca tunggal oleh orang tua."
+    },
+    "/portal_ortu_lookup/{lookupId}": {
+      "schema": { "$ref": "#/entities/PortalOrtuLookup" },
+      "description": "Indeks pencarian tunggal kelas + nama siswa menuju NIS."
     }
   }
 }
+

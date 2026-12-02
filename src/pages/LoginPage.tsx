@@ -7,7 +7,7 @@ import {
   signInWithPopup,
   updateProfile,
 } from 'firebase/auth';
-import { CheckCircle2, KeyRound, LogIn, Mail, RefreshCw, ShieldCheck, UserPlus } from 'lucide-react';
+import { CheckCircle2, KeyRound, LogIn, Mail, RefreshCw, ShieldCheck, UserPlus, Users } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
 import { DEFAULT_PENGATURAN } from '../lib/firestoreService';
 import { Pengaturan } from '../types';
@@ -20,6 +20,7 @@ interface LoginPageProps {
   onResendVerification?: () => Promise<void>;
   onRecheckVerification?: () => Promise<boolean>;
   onCancelVerification?: () => Promise<void>;
+  onOpenParentPortal?: () => void;
 }
 
 type EmailMode = 'signin' | 'signup' | 'reset';
@@ -64,6 +65,7 @@ export function LoginPage({
   onResendVerification,
   onRecheckVerification,
   onCancelVerification,
+  onOpenParentPortal,
 }: LoginPageProps) {
   const [loadingGoogle, setLoadingGoogle] = useState(false);
   const [loadingEmail, setLoadingEmail] = useState(false);
@@ -444,6 +446,27 @@ export function LoginPage({
                     Email Anda harus terdaftar sebagai Administrator utama atau didaftarkan di menu Pengaturan → Akun Guru Piket & Admin.
                   </p>
                 </div>
+
+                {onOpenParentPortal && (
+                  <div className="mt-4 pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900">
+                        Orang Tua / Wali Siswa?
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Cek kehadiran anak hari ini secara langsung tanpa login.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onOpenParentPortal}
+                      className="min-h-[44px] px-4 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      <Users className="w-4 h-4 shrink-0" />
+                      <span>Pantau Kehadiran Anak</span>
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </div>
